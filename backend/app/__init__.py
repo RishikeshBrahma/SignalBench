@@ -1,0 +1,1 @@
+"""SignalBench backend application package."""
