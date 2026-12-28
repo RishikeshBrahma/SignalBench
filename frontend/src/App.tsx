@@ -37,7 +37,20 @@ const currency = new Intl.NumberFormat(undefined, {
 });
 
 const percentage = (value: number) => value.toFixed(2) + "%";
-const shortDate = (value: string) => new Date(value).toLocaleDateString();
+const shortDate = (value: string) => value.slice(0, 10);
+
+const settings = [
+  { field: "starting_equity", label: "Starting equity (USD)", placeholder: "e.g. 10000",
+    hint: "Starting cash for each period." },
+  { field: "fee_pct", label: "Transaction fee (%)", placeholder: "Enter fee rate",
+    hint: "Fee charged on each purchase and sale." },
+  { field: "slippage_pct", label: "Slippage (%)", placeholder: "Enter slippage",
+    hint: "Extra price cost per trade. Must be below 100%." },
+  { field: "monthly_profit_target_pct", label: "Monthly profit target (%)", placeholder: "Enter target",
+    hint: "Hitting this gain pauses new entries until next month." },
+  { field: "max_overall_drawdown_pct", label: "Maximum drawdown (%)", placeholder: "Enter limit",
+    hint: "A drop this large from peak equity stops new entries for the rest of the period." },
+] as const;
 
 function MetricCard({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
@@ -59,29 +72,32 @@ function BenchmarkReferenceCard({ reference }: { reference: BenchmarkReference }
       <small>{shortDate(reference.date_range[0])} - {shortDate(reference.date_range[1])}</small>
       <small>
         {reference.available
-          ? "Context only; not traded or a cost-adjusted investment simulation."
+          ? "Index change for comparison only. No simulated trades or costs."
           : reference.reason_message}
       </small>
     </article>
   );
 }
 
-function SegmentResults({ segment, prominent = false, benchmarkReference }: {
+function SegmentResults({ segment, prominent = false, benchmarkReference, symbols }: {
+  symbols: string[];
   segment: BacktestSegment;
   prominent?: boolean;
   benchmarkReference?: BenchmarkReference;
 }) {
   const { portfolio, by_ticker: byTicker } = segment.metrics;
   const events = segment.events ?? [];
-  const visibleEvents = events.slice(-40).reverse();
+  const [eventLimit, setEventLimit] = useState(40);
+  const visibleEvents = events.slice(-eventLimit).reverse();
+  const tickers = Object.keys(byTicker);
+  const months = Object.keys(portfolio.profit_by_month);
 
   return (
-    <section className={"result-panel " + (prominent ? "result-panel-primary" : "")}>
+    <section className={prominent ? "result-panel result-panel-primary" : "development-body"}>
       <div className="section-heading">
         <div>
-          <p className="eyebrow">{prominent ? "Holdout evaluation" : "Rule development window"}</p>
-          <h2>{prominent ? "Final test" : "Development"}</h2>
-          <p className="muted">{shortDate(segment.start_date)} – {shortDate(segment.end_date)}</p>
+          <h2>{prominent ? "Final-test summary" : "Development summary"}</h2>
+          <p className="muted">{symbols.join(", ")} · {shortDate(segment.start_date)} to {shortDate(segment.end_date)}</p>
         </div>
         {prominent && <span className="badge">Final 20% of sessions</span>}
       </div>
@@ -89,13 +105,13 @@ function SegmentResults({ segment, prominent = false, benchmarkReference }: {
         <MetricCard
           label={prominent ? "Strategy net profit" : "Net profit"}
           value={currency.format(portfolio.net_profit)}
-          note="After reported costs"
+          note="Includes open positions at closing prices"
         />
         {prominent && benchmarkReference && (
           <BenchmarkReferenceCard reference={benchmarkReference} />
         )}
         <MetricCard label="Win rate" value={percentage(portfolio.win_rate_pct)} />
-        <MetricCard label="Largest drawdown" value={percentage(portfolio.largest_drawdown_pct)} />
+        <MetricCard label="Maximum drawdown" value={percentage(portfolio.largest_drawdown_pct)} />
         <MetricCard label="Total costs" value={currency.format(portfolio.total_costs)} />
       </div>
       <div className="gate-row" aria-label="Risk gate results">
@@ -107,32 +123,51 @@ function SegmentResults({ segment, prominent = false, benchmarkReference }: {
         </span>
         <span>{portfolio.closed_trades} closed trades</span>
       </div>
-      <DecisionLog entries={segment.decision_log} segment={prominent ? "Final test" : "Development"} />
-      <div className="monthly-list portfolio-monthly">
-        <h4>Portfolio profit by month</h4>
-        <p>
-          {Object.keys(portfolio.profit_by_month).length
-            ? Object.entries(portfolio.profit_by_month)
-                .map(([month, profit]) => month + " " + currency.format(profit))
-                .join(" | ")
-            : "No monthly observations"}
-        </p>
-      </div>
-
-      <div className="subsection">
-        <div className="section-heading compact-heading">
-          <h3>Equity curve</h3>
-          <span className="muted">{segment.equity_curve.length.toLocaleString()} sessions</span>
-        </div>
+      <p className="muted cost-note">
+        Net profit reflects your fees and slippage. A 0% setting excludes that cost.
+      </p>
+      {!segment.trade_ledger.length && !segment.open_positions.length && (
+        <p className="empty-note" role="status">No positions opened in this period. Check the decision log for the reasons.</p>
+      )}
+      <details className="subsection">
+        <summary>Historical decision log ({segment.decision_log.length.toLocaleString()})</summary>
+        <DecisionLog entries={segment.decision_log} segment={prominent ? "Final test" : "Development"} />
+      </details>
+      <details className="subsection">
+        <summary>Equity curve ({segment.equity_curve.length.toLocaleString()} sessions)</summary>
         <EquityChart points={segment.equity_curve} label={segment.name + " portfolio"} />
-      </div>
-
-      <div className="subsection">
-        <h3>Per-stock results</h3>
-        {Object.keys(byTicker).length === 0 ? (
+      </details>
+      <details className="subsection">
+        <summary>Monthly profit by portfolio and stock</summary>
+        {months.length === 0 ? <p className="empty-note">No monthly observations.</p> : (
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Monthly profit">
+            <table>
+              <thead><tr>
+                <th scope="col">Month</th><th scope="col">Portfolio</th>
+                {tickers.map((ticker) => <th scope="col" key={ticker}>{ticker}</th>)}
+              </tr></thead>
+              <tbody>
+                {months.map((month) => (
+                  <tr key={month}>
+                    <th scope="row">{month}</th>
+                    <td>{currency.format(portfolio.profit_by_month[month])}</td>
+                    {tickers.map((ticker) => {
+                      const profit = byTicker[ticker].profit_by_month[month];
+                      return <td key={ticker}>{profit == null ? "Unavailable" : currency.format(profit)}</td>;
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </details>
+      <details className="subsection">
+        <summary>Per-stock results</summary>
+        {tickers.length === 0 ? (
           <p className="empty-note">No per-stock metrics were returned.</p>
         ) : (
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Per-stock results">
             <table>
               <thead><tr>
                 <th scope="col">Stock</th><th scope="col">Net profit</th>
@@ -152,29 +187,14 @@ function SegmentResults({ segment, prominent = false, benchmarkReference }: {
             </table>
           </div>
         )}
-        {Object.keys(byTicker).length > 0 && (
-          <div className="monthly-list">
-            <h4>Profit by month</h4>
-            {Object.entries(byTicker).map(([ticker, metrics]) => (
-              <p key={ticker}>
-                <strong>{ticker}</strong>{" "}
-                {Object.keys(metrics.profit_by_month).length
-                  ? Object.entries(metrics.profit_by_month)
-                      .map(([month, profit]) => month + " " + currency.format(profit))
-                      .join(" · ")
-                  : "No monthly observations"}
-              </p>
-            ))}
-          </div>
-        )}
-      </div>
+      </details>
 
-      <div className="subsection">
-        <h3>Trades</h3>
+      <details className="subsection">
+        <summary>Trade ledger ({segment.trade_ledger.length})</summary>
         {segment.trade_ledger.length === 0 ? (
           <p className="empty-note">No trades closed in this segment.</p>
         ) : (
-          <div className="table-scroll trade-table">
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Trade ledger">
             <table>
               <thead><tr>
                 <th scope="col">Stock</th><th scope="col">Signal</th><th scope="col">Entry</th>
@@ -196,15 +216,15 @@ function SegmentResults({ segment, prominent = false, benchmarkReference }: {
             </table>
           </div>
         )}
-      </div>
+      </details>
 
-      <div className="subsection">
-        <h3>Open positions at segment end</h3>
+      <details className="subsection">
+        <summary>Open positions at period end ({segment.open_positions.length})</summary>
         {segment.open_positions.length === 0 ? (
           <p className="empty-note">No open positions at this segment boundary.</p>
         ) : (
           <>
-            <div className="table-scroll">
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Open positions">
               <table>
                 <thead><tr>
                   <th scope="col">Stock</th><th scope="col">Entry date</th>
@@ -224,11 +244,11 @@ function SegmentResults({ segment, prominent = false, benchmarkReference }: {
             <p className="muted">These positions are marked to market and were not force-closed at the segment boundary.</p>
           </>
         )}
-      </div>
+      </details>
 
       {events.length > 0 && (
         <details className="subsection event-details">
-          <summary>Decision and event explanations ({events.length})</summary>
+          <summary>Event log ({events.length})</summary>
           {events.length > visibleEvents.length && (
             <p className="muted">Showing the latest {visibleEvents.length} events.</p>
           )}
@@ -242,6 +262,10 @@ function SegmentResults({ segment, prominent = false, benchmarkReference }: {
               </li>
             ))}
           </ul>
+          {events.length > visibleEvents.length && (
+            <button className="button button-small button-secondary" type="button"
+              onClick={() => setEventLimit(eventLimit + 40)}>Show older events</button>
+          )}
         </details>
       )}
     </section>
@@ -369,199 +393,121 @@ function App() {
         <span className="mode-tag">Historical simulation</span>
       </header>
       <div className="page-content" id="top">
-        <section className="hero">
-          <div>
-            <p className="eyebrow">Research workspace</p>
-            <h1>Backtest Lab</h1>
-            <p className="hero-copy">
-              Explore the five-factor rule on historical daily bars. This is a backtest
-              and simulation, not a live trading service.
-            </p>
-          </div>
-          <div className="hero-aside">
-            <span className="hero-symbols">AAPL <i /> JPM <i /> XOM</span>
-            <span className="hero-benchmark">Market reference · ^GSPC</span>
+        <header className="hero">
+          <h1>Backtest Lab</h1>
+          <p>See why a stock gets a signal, then try the same rule on past trading sessions.</p>
+        </header>
+
+        <section className="data-strip" aria-label="Historical data status">
+          <span className={"status-dot " + (datasetReady ? "is-online" : "")} aria-hidden="true" />
+          <span role="status">
+            {statusLoading ? "Checking historical data…" : (
+              <>
+                {health?.status === "ok" ? "Historical data service connected" : "Data service unavailable"}
+                {summary
+                  ? <> · {summary.row_count.toLocaleString()} rows · {shortDate(summary.date_range[0])} to {shortDate(summary.date_range[1])}</>
+                  : " · Local data unavailable"}
+              </>
+            )}
+          </span>
+          <button className="button button-secondary button-small" type="button"
+            onClick={() => void refreshStatus()} disabled={statusLoading}>Refresh</button>
+        </section>
+        {statusError && <p className="inline-error" role="alert">{statusError}</p>}
+
+        <section className="form-panel" aria-labelledby="selection-title">
+          <header className="step-heading">
+            <span className="step-number" aria-hidden="true">1</span>
+            <h2 id="selection-title">Choose stocks and set Maximum ATR</h2>
+          </header>
+          <div className="selection-grid">
+            <fieldset className="stock-fieldset">
+              <legend>Stocks to check</legend>
+              <div className="symbol-options">
+                {symbols?.tradeable_symbols.map((symbol) => (
+                  <label className={"symbol-option " + (selectedSymbols.includes(symbol) ? "selected" : "")} key={symbol}>
+                    <input type="checkbox" checked={selectedSymbols.includes(symbol)} onChange={() => toggleSymbol(symbol)} />
+                    {symbol}
+                  </label>
+                ))}
+                {!symbols && <span className="muted">{statusLoading ? "Loading stocks…" : "Stocks unavailable"}</span>}
+              </div>
+              <p className="field-help">S&amp;P 500 ({symbols?.benchmark_symbol ?? "^GSPC"}) is a benchmark only.</p>
+            </fieldset>
+            <div className="form-field">
+              <label htmlFor="maximum-atr">Maximum ATR (%)</label>
+              <input id="maximum-atr" form="backtest-form" type="number" min="0" step="any" required
+                aria-describedby="atr-help" value={form.max_atr_pct}
+                onChange={(event) => updateForm("max_atr_pct", event.target.value)} placeholder="Enter a volatility limit" />
+              <p className="field-help" id="atr-help">The largest average price range you allow for a new entry, as a percentage of the closing price.</p>
+            </div>
           </div>
         </section>
-
-        <section className="status-panel" aria-labelledby="data-status-title">
-          <div className="status-title-row">
-            <div>
-              <p className="eyebrow">Local API connection</p>
-              <h2 id="data-status-title">Data status</h2>
-            </div>
-            <button className="button button-secondary button-small" onClick={() => void refreshStatus()} disabled={statusLoading}>
-              {statusLoading ? "Checking…" : "Refresh status"}
-            </button>
-          </div>
-          <div className="status-grid">
-            <div className="status-cell">
-              <span className={"status-dot " + (health?.status === "ok" ? "is-online" : "")} />
-              <div><strong>FastAPI</strong><span>{statusLoading ? "Checking connection" : health?.status === "ok" ? "Connected" : "Unavailable"}</span></div>
-            </div>
-            <div className="status-cell">
-              <span className={"status-dot " + (summary ? "is-online" : "")} />
-              <div>
-                <strong>Local dataset</strong>
-                <span>{statusLoading ? "Checking dataset" : summary
-                  ? summary.row_count.toLocaleString() + " rows · " + shortDate(summary.date_range[0]) + " to " + shortDate(summary.date_range[1])
-                  : "Not loaded"}</span>
-              </div>
-            </div>
-            <div className="status-cell status-tickers">
-              <span className="status-dot is-info" />
-              <div><strong>Benchmark</strong><span>{symbols?.benchmark_symbol ?? "^GSPC"} · reference only</span></div>
-            </div>
-          </div>
-          {statusError && <p className="inline-error" role="status">{statusError}</p>}
-        </section>
-
-        <div className="lab-grid">
-          <section className="form-panel" aria-labelledby="settings-title">
-            <div className="section-heading">
-              <div><p className="eyebrow">Run setup</p><h2 id="settings-title">Simulation settings</h2></div>
-              <span className="step-number">01</span>
-            </div>
-            <form onSubmit={submitBacktest}>
-              <fieldset className="stock-fieldset">
-                <legend>Tradeable stocks</legend>
-                <p className="field-help">Select one or more stocks. The benchmark is never tradeable.</p>
-                <div className="symbol-options">
-                  {(symbols?.tradeable_symbols ?? []).map((symbol) => (
-                    <label className={"symbol-option " + (selectedSymbols.includes(symbol) ? "selected" : "")} key={symbol}>
-                      <input type="checkbox" checked={selectedSymbols.includes(symbol)} onChange={() => toggleSymbol(symbol)} />
-                      <span className="checkbox-box" aria-hidden="true">✓</span><span>{symbol}</span>
-                    </label>
-                  ))}
-                  {!symbols && !statusLoading && <p className="field-help">Stock list unavailable until the API responds.</p>}
-                </div>
-                <div className="benchmark-lock"><span aria-hidden="true">B</span> {symbols?.benchmark_symbol ?? "^GSPC"} <span>Benchmark only</span></div>
-              </fieldset>
-              <div className="form-grid">
-                <label className="form-field">
-                  <span>Starting equity <small>USD</small></span>
-                  <input type="number" min="0" step="any" required value={form.starting_equity}
-                    onChange={(event) => updateForm("starting_equity", event.target.value)} placeholder="e.g. 10000" />
-                </label>
-                <label className="form-field">
-                  <span>Transaction fee <small>%</small></span>
-                  <input type="number" min="0" step="any" required value={form.fee_pct}
-                    onChange={(event) => updateForm("fee_pct", event.target.value)} placeholder="Enter fee rate" />
-                </label>
-                <label className="form-field">
-                  <span>Slippage <small>%</small></span>
-                  <input type="number" min="0" step="any" required value={form.slippage_pct}
-                    onChange={(event) => updateForm("slippage_pct", event.target.value)} placeholder="Enter slippage" />
-                  <small className="field-help">Must be less than 100%</small>
-                </label>
-                <label className="form-field">
-                  <span>Monthly profit target <small>%</small></span>
-                  <input type="number" min="0" step="any" required value={form.monthly_profit_target_pct}
-                    onChange={(event) => updateForm("monthly_profit_target_pct", event.target.value)} placeholder="Enter target" />
-                </label>
-                <label className="form-field">
-                  <span>Maximum drawdown <small>%</small></span>
-                  <input type="number" min="0" step="any" required value={form.max_overall_drawdown_pct}
-                    onChange={(event) => updateForm("max_overall_drawdown_pct", event.target.value)} placeholder="Enter limit" />
-                </label>
-                <div className="form-field">
-                  <label htmlFor="maximum-atr">Maximum ATR <small>%</small></label>
-                  <input id="maximum-atr" type="number" min="0" step="any" required value={form.max_atr_pct}
-                    onChange={(event) => updateForm("max_atr_pct", event.target.value)} placeholder="Enter limit" />
-                  <a className="field-help" href="#latest-signals">See latest signal preview</a>
-                </div>
-              </div>
-              <p className="form-note">Percentage values use percentage points. For example, enter 0.25 for 0.25%.</p>
-              <div className="config-note">
-                <span className="config-icon" aria-hidden="true">i</span>
-                <span>Backend sizing uses its configured 1% equity risk and 2 × ATR14 stop distance.</span>
-              </div>
-              {requestError && <p className="form-error" role="alert">{requestError}</p>}
-              {!datasetReady && <p className="form-error" role="status">Connect to FastAPI and load the local dataset before running a simulation.</p>}
-              <button className="button button-primary run-button" type="submit"
-                disabled={running || !datasetReady || !symbols || selectedSymbols.length === 0}>
-                <span>{running ? "Running historical simulation…" : "Run backtest"}</span>
-                <span aria-hidden="true">{running ? "..." : "->"}</span>
-              </button>
-              {result && (
-                <nav className="decision-links" aria-label="Jump to historical decision logs">
-                  <a href="#final-decisions">Final-test decisions</a>
-                  <a href="#development-decisions">Development decisions</a>
-                </nav>
-              )}
-              <p className="disclaimer">Historical simulation only. Results are not investment advice or live orders.</p>
-            </form>
-          </section>
-
-          <aside className="process-panel">
-            <p className="eyebrow">How this run works</p>
-            <h2>One rule, three stocks</h2>
-            <ol className="process-list">
-              <li><span>01</span><div><strong>Use completed sessions</strong><p>Signals are calculated after the daily close.</p></div></li>
-              <li><span>02</span><div><strong>Simulate next-open execution</strong><p>Entries and exits use the next available session.</p></div></li>
-              <li><span>03</span><div><strong>Keep the holdout separate</strong><p>The final 20% is reported as a distinct test window.</p></div></li>
-            </ol>
-            <div className="benchmark-card">
-              <span>Market-direction input</span><strong>{symbols?.benchmark_symbol ?? "^GSPC"}</strong>
-              <small>Included for factor calculations only</small>
-            </div>
-          </aside>
-        </div>
 
         <LatestSignals
           symbols={selectedSymbols}
           atr={form.max_atr_pct}
           ready={datasetReady && !!symbols && !statusLoading}
         />
-        {running && (
-          <div className="loading-banner" role="status" aria-live="polite">
-            <span className="spinner" aria-hidden="true" />
-            <span>Calculating factors and simulating the development and final-test periods…</span>
-          </div>
-        )}
-        {result && (
-          <section className="results-section" aria-labelledby="results-title">
-            <div className="results-header">
-              <div>
-                <p className="eyebrow">Completed historical simulation</p>
-                <h2 id="results-title">Backtest results</h2>
-                <p className="muted">Selected: {result.selected_symbols.join(", ")} · Final test: {shortDate(result.final_test_date_range[0])} to {shortDate(result.final_test_date_range[1])}</p>
-              </div>
-              <span className="complete-pill">Run complete</span>
-            </div>
-            {result.development.trade_ledger.length === 0
-              && result.final_test.trade_ledger.length === 0
-              && result.development.open_positions.length === 0
-              && result.final_test.open_positions.length === 0 && (
-                <div className="empty-result" role="status">
-                  <strong>No positions were opened in these periods.</strong>
-                  <span>The factor history, risk checks, and entry gates may have left every session without an eligible entry.</span>
+
+        <section className="form-panel" aria-labelledby="settings-title">
+          <header className="step-heading">
+            <span className="step-number" aria-hidden="true">3</span>
+            <h2 id="settings-title">Backtest settings</h2>
+          </header>
+          <p className="signal-intro">Use the stocks and ATR limit above. Enter percentages directly, such as 0.25 for 0.25%.</p>
+          <form id="backtest-form" onSubmit={submitBacktest}>
+            <div className="form-grid">
+              {settings.map(({ field, label, hint, placeholder }) => (
+                <div key={field} className="form-field">
+                  <label htmlFor={field}>{label}</label>
+                  <input id={field} type="number" min="0" step="any" required value={form[field]}
+                    onChange={(event) => updateForm(field, event.target.value)}
+                    aria-describedby={field + "-hint"} placeholder={placeholder} />
+                  <p className="field-help" id={field + "-hint"}>{hint}</p>
                 </div>
-              )}
-            <div className="config-summary" aria-label="Backtest configuration">
-              <span><strong>Starting equity</strong>{currency.format(result.configuration.starting_equity)}</span>
-              <span><strong>Fee</strong>{percentage(result.configuration.fee_pct)}</span>
-              <span><strong>Slippage</strong>{percentage(result.configuration.slippage_pct)}</span>
-              <span><strong>Monthly target</strong>{percentage(result.configuration.monthly_profit_target_pct)}</span>
-              <span><strong>Max drawdown</strong>{percentage(result.configuration.max_overall_drawdown_pct)}</span>
-              <span><strong>Max ATR</strong>{percentage(result.configuration.max_atr_pct)}</span>
-              <span><strong>Risk per trade</strong>{percentage(result.configuration.risk_per_trade_pct)}</span>
+              ))}
             </div>
-            <p className="cost-assumption-note">
-              Strategy net profit reflects the fee and slippage settings entered for this run.
-              A 0% setting excludes that cost.
-            </p>
-            <SegmentResults
-              segment={result.final_test}
-              prominent
-              benchmarkReference={result.benchmark_reference}
-            />
-            <SegmentResults segment={result.development} />
+            {requestError && <p className="form-error" role="alert">{requestError}</p>}
+            <div className="run-row">
+              <p>Planned risk is capped at 1% of equity per trade. The stop is 2 × ATR below entry. Price gaps can increase losses.</p>
+              <button className="button run-button" type="submit"
+                disabled={running || !datasetReady || !symbols || selectedSymbols.length === 0}>
+                {running ? "Running simulation…" : "Run backtest"}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <div role="status">
+          {running && <p className="loading-banner">Simulating the development and final-test periods…</p>}
+          {result && <a className="result-link" href="#results">Backtest complete · View final-test summary</a>}
+        </div>
+        {result && (
+          <section className="results-section" id="results" aria-label="Backtest results" tabIndex={-1}>
+            <SegmentResults segment={result.final_test} prominent benchmarkReference={result.benchmark_reference}
+              symbols={result.selected_symbols} />
+            <details className="result-panel run-settings">
+              <summary>Settings used for this run</summary>
+              <div className="config-summary">
+                <span><strong>Starting equity</strong>{currency.format(result.configuration.starting_equity)}</span>
+                <span><strong>Fee</strong>{result.configuration.fee_pct}%</span>
+                <span><strong>Slippage</strong>{result.configuration.slippage_pct}%</span>
+                <span><strong>Monthly target</strong>{result.configuration.monthly_profit_target_pct}%</span>
+                <span><strong>Max drawdown</strong>{result.configuration.max_overall_drawdown_pct}%</span>
+                <span><strong>Max ATR</strong>{result.configuration.max_atr_pct}%</span>
+                <span><strong>Risk per trade</strong>{result.configuration.risk_per_trade_pct}%</span>
+              </div>
+            </details>
+            <details className="result-panel development">
+              <summary>Development results · Earlier 80% of sessions</summary>
+              <SegmentResults segment={result.development} symbols={result.selected_symbols} />
+            </details>
           </section>
         )}
       </div>
       <footer className="footer">
-        <span>SignalBench · Historical research</span><span>Not connected to a broker</span>
+        <span>SignalBench · Historical simulation only</span><span>No live trading or broker connection</span>
       </footer>
     </main>
   );
