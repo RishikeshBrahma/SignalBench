@@ -1,0 +1,4 @@
+# Vercel runs FastAPI from the repository root so data/ is in the Python bundle.
+# Runtime subset of backend/requirements.txt.
+fastapi>=0.115,<1.0
+pandas>=2.2,<4.0

@@ -14,5 +14,6 @@ __pycache__/
 node_modules/
 frontend/dist/
 frontend/.vite/
+.vercel/
 
 # Keep data/ visible to Git. Check market-data redistribution rights before publishing it.
