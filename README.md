@@ -37,7 +37,7 @@ Set-Location .\frontend
 npm run dev
 ```
 
-Open the URL Vite prints, usually [localhost:5173](http://localhost:5173). Leave `VITE_API_BASE_URL` unset to use the development proxy, which forwards `/api` to `http://127.0.0.1:8000`.
+Open the URL https://signalbench-roan.vercel.app/. 
 
 ## Test and build
 
