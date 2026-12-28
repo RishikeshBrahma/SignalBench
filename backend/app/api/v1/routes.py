@@ -8,6 +8,8 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ...domain.backtest import BacktestConfig, BacktestSegment, run_backtest
 from ...domain.data_loader import BENCHMARK, STOCKS
+from ...domain.decisions import decide
+from ...domain.factors import calculate_factors
 from ...repositories.csv_market_data import CsvMarketDataRepository
 from .schemas import (
     BacktestRequest,
@@ -16,6 +18,9 @@ from .schemas import (
     BenchmarkReferenceResponse,
     DataSummaryResponse,
     HealthResponse,
+    PreviewSignal,
+    SignalPreviewRequest,
+    SignalPreviewResponse,
     SymbolsResponse,
 )
 
@@ -68,6 +73,7 @@ def _segment_response(segment: BacktestSegment) -> BacktestSegmentResponse:
         trade_ledger=_records(segment.trade_ledger),
         equity_curve=_records(segment.equity_curve),
         events=_records(segment.events),
+        decision_log=_records(segment.decision_log),
         open_positions=_records(segment.open_positions),
     )
 
@@ -101,15 +107,38 @@ def data_summary(
     )
 
 
+def _selected_bars(repository: CsvMarketDataRepository, symbols: list[str]) -> pd.DataFrame:
+    bars = load_market_data(repository)
+    return bars.loc[bars["ticker"].isin([*symbols, BENCHMARK])].copy()
+
+
+@router.post("/signals/latest", response_model=SignalPreviewResponse, tags=["signals"])
+def latest_signals(
+    request: SignalPreviewRequest,
+    repository: CsvMarketDataRepository = Depends(get_market_data_repository),
+) -> SignalPreviewResponse:
+    """Preview each stock's last completed historical bar from a flat position."""
+    bars = _selected_bars(repository, request.selected_symbols)
+    try:
+        factors = calculate_factors(bars, max_atr_pct=request.max_atr_pct)
+        # calculate_factors returns stock sessions in chronological order.
+        latest = factors.drop_duplicates("ticker", keep="last").set_index("ticker", drop=False)
+        signals = [
+            PreviewSignal(**asdict(decide(latest.loc[ticker], holding=False)))
+            for ticker in request.selected_symbols
+        ]
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=500, detail=f"Cannot preview local data: {exc}") from None
+    # The last bar for each stock has no subsequent open in the dataset.
+    return SignalPreviewResponse(holding=False, next_session_available=False, signals=signals)
+
+
 @router.post("/backtests", response_model=BacktestResponse, tags=["backtests"])
 def create_backtest(
     request: BacktestRequest,
     repository: CsvMarketDataRepository = Depends(get_market_data_repository),
 ) -> BacktestResponse:
-    bars = load_market_data(repository)
-    selected = bars.loc[
-        bars["ticker"].isin([*request.selected_symbols, BENCHMARK])
-    ].copy()
+    selected = _selected_bars(repository, request.selected_symbols)
     config = BacktestConfig(
         starting_equity=request.starting_equity,
         fee_pct=request.fee_pct,

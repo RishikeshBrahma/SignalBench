@@ -3,6 +3,8 @@ import type {
   BacktestResponse,
   DataSummaryResponse,
   HealthResponse,
+  SignalPreviewRequest,
+  SignalPreviewResponse,
   SymbolsResponse,
 } from "../types/api";
 
@@ -54,6 +56,12 @@ export const signalBenchApi = {
   getHealth: () => request<HealthResponse>("/api/v1/health"),
   getSymbols: () => request<SymbolsResponse>("/api/v1/symbols"),
   getDataSummary: () => request<DataSummaryResponse>("/api/v1/data/summary"),
+  getLatestSignals: (input: SignalPreviewRequest, signal: AbortSignal) =>
+    request<SignalPreviewResponse>("/api/v1/signals/latest", {
+      method: "POST",
+      body: JSON.stringify(input),
+      signal,
+    }),
   runBacktest: (input: BacktestRequest) =>
     request<BacktestResponse>("/api/v1/backtests", {
       method: "POST",

@@ -30,6 +30,40 @@ export type BacktestConfig = Omit<BacktestRequest, "selected_symbols"> & {
   risk_per_trade_pct: number;
 };
 
+export type SignalPreviewRequest = Pick<BacktestRequest, "selected_symbols" | "max_atr_pct">;
+
+export type Decision = {
+  ticker: string;
+  signal_date: string;
+  action: "BUY" | "STAY_OUT" | "HOLD" | "SELL";
+  directional_score: number | null;
+  directional_max: number;
+  factor_statuses: {
+    trend_pass: boolean | null;
+    momentum_pass: boolean | null;
+    market_direction_pass: boolean | null;
+    volume_pass: boolean | null;
+  };
+  risk_pass: boolean | null;
+  reason_code: string;
+  reason_message: string;
+};
+
+export type SignalPreviewResponse = {
+  holding: false;
+  next_session_available: boolean;
+  signals: (Decision & { action: "BUY" | "STAY_OUT" })[];
+};
+
+export type DecisionLogEntry = Decision & {
+  first_open_signal: boolean;
+  outcome: "ENTERED" | "BLOCKED" | "HELD" | "STAYED_OUT" | "EXITED" |
+    "STOP_PREEMPTED" | "NO_NEXT_SESSION";
+  outcome_date: string | null;
+  outcome_code: string | null;
+  outcome_message: string | null;
+};
+
 export type PortfolioMetrics = {
   net_profit: number;
   profit_by_month: Record<string, number>;
@@ -98,6 +132,7 @@ export type BacktestSegment = {
   trade_ledger: TradeRecord[];
   equity_curve: EquityPoint[];
   events: BacktestEvent[];
+  decision_log: DecisionLogEntry[];
   open_positions: OpenPosition[];
 };
 

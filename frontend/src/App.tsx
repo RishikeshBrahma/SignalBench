@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { EquityChart } from "./components/EquityChart";
+import { DecisionLog, LatestSignals } from "./components/Signals";
 import { signalBenchApi } from "./api/client";
 import type {
   BenchmarkReference,
@@ -106,6 +107,7 @@ function SegmentResults({ segment, prominent = false, benchmarkReference }: {
         </span>
         <span>{portfolio.closed_trades} closed trades</span>
       </div>
+      <DecisionLog entries={segment.decision_log} segment={prominent ? "Final test" : "Development"} />
       <div className="monthly-list portfolio-monthly">
         <h4>Portfolio profit by month</h4>
         <p>
@@ -462,11 +464,12 @@ function App() {
                   <input type="number" min="0" step="any" required value={form.max_overall_drawdown_pct}
                     onChange={(event) => updateForm("max_overall_drawdown_pct", event.target.value)} placeholder="Enter limit" />
                 </label>
-                <label className="form-field">
-                  <span>Maximum ATR <small>%</small></span>
-                  <input type="number" min="0" step="any" required value={form.max_atr_pct}
+                <div className="form-field">
+                  <label htmlFor="maximum-atr">Maximum ATR <small>%</small></label>
+                  <input id="maximum-atr" type="number" min="0" step="any" required value={form.max_atr_pct}
                     onChange={(event) => updateForm("max_atr_pct", event.target.value)} placeholder="Enter limit" />
-                </label>
+                  <a className="field-help" href="#latest-signals">See latest signal preview</a>
+                </div>
               </div>
               <p className="form-note">Percentage values use percentage points. For example, enter 0.25 for 0.25%.</p>
               <div className="config-note">
@@ -480,6 +483,12 @@ function App() {
                 <span>{running ? "Running historical simulation…" : "Run backtest"}</span>
                 <span aria-hidden="true">{running ? "..." : "->"}</span>
               </button>
+              {result && (
+                <nav className="decision-links" aria-label="Jump to historical decision logs">
+                  <a href="#final-decisions">Final-test decisions</a>
+                  <a href="#development-decisions">Development decisions</a>
+                </nav>
+              )}
               <p className="disclaimer">Historical simulation only. Results are not investment advice or live orders.</p>
             </form>
           </section>
@@ -499,6 +508,11 @@ function App() {
           </aside>
         </div>
 
+        <LatestSignals
+          symbols={selectedSymbols}
+          atr={form.max_atr_pct}
+          ready={datasetReady && !!symbols && !statusLoading}
+        />
         {running && (
           <div className="loading-banner" role="status" aria-live="polite">
             <span className="spinner" aria-hidden="true" />

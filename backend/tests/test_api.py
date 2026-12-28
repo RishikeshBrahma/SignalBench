@@ -1,6 +1,7 @@
 """Offline tests for the version 1 FastAPI endpoints."""
 
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -73,6 +74,100 @@ def test_symbols_and_data_summary():
     assert body["has_dividends"] and body["has_stock_splits"]
 
 
+def rising_bars(days):
+    bars = sample_bars(days)
+    rising = bars.ticker.isin(["AAPL", "^GSPC"])
+    bars.loc[rising, "adj_close"] += bars.loc[rising].groupby("ticker").cumcount()
+    return bars
+
+
+def test_latest_signals_use_each_last_bar_flat_state_and_requested_atr_limit():
+    bars = rising_bars(205)
+    dates = sorted(bars.date.unique())
+    # Three passes with flat volume. JPM has one pass and ends one session earlier.
+    bars = bars.loc[~(bars.ticker.eq("JPM") & bars.date.eq(dates[-1]))]
+
+    class History:
+        def load(self):
+            return bars.iloc[::-1]
+
+    request = {"selected_symbols": ["JPM", "AAPL"], "max_atr_pct": 5}
+    try:
+        with client_with(History()) as client:
+            response = client.post("/api/v1/signals/latest", json=request)
+            strict = client.post("/api/v1/signals/latest", json={**request, "max_atr_pct": 0})
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["holding"] is False and body["next_session_available"] is False
+    jpm, aapl = body["signals"]
+    assert (jpm["ticker"], jpm["action"]) == ("JPM", "STAY_OUT")
+    assert pd.Timestamp(jpm["signal_date"]) == dates[-2]
+    assert (aapl["ticker"], aapl["action"]) == ("AAPL", "BUY")
+    assert pd.Timestamp(aapl["signal_date"]) == dates[-1]
+    assert (aapl["directional_score"], aapl["directional_max"]) == (3, 4)
+    assert aapl["factor_statuses"] == {
+        "trend_pass": True, "momentum_pass": True,
+        "market_direction_pass": True, "volume_pass": False,
+    }
+    assert aapl["risk_pass"] is True
+    assert aapl["reason_code"] == "ENTRY_CONFIRMED" and aapl["reason_message"]
+    blocked = strict.json()["signals"][1]
+    assert blocked["action"] == "STAY_OUT" and blocked["reason_code"] == "RISK_FAILED"
+
+
+def test_preview_preserves_unavailable_factors_and_score():
+    try:
+        with client_with(SampleRepository()) as client:
+            response = client.post("/api/v1/signals/latest", json={
+                "selected_symbols": ["XOM"], "max_atr_pct": 4,
+            })
+    finally:
+        app.dependency_overrides.clear()
+    signal, = response.json()["signals"]
+    assert signal["action"] == "STAY_OUT"
+    assert signal["reason_code"] == "INSUFFICIENT_DATA"
+    assert signal["directional_score"] is None and signal["risk_pass"] is None
+    assert list(signal["factor_statuses"].values()) == [None] * 4
+
+
+def test_last_close_buy_serializes_without_an_execution_or_invented_date():
+    class History:
+        def load(self):
+            # Market direction becomes available only on the last close.
+            return rising_bars(200)
+
+    try:
+        with client_with(History()) as client:
+            response = client.post("/api/v1/backtests", json={
+                "selected_symbols": ["AAPL"], "max_atr_pct": 5, "starting_equity": 10000,
+                "fee_pct": 0, "slippage_pct": 0, "monthly_profit_target_pct": 10,
+                "max_overall_drawdown_pct": 15,
+            })
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200, response.text
+    final = response.json()["final_test"]
+    last = final["decision_log"][-1]
+    assert last["signal_date"] == final["end_date"]
+    assert last["action"] == "BUY" and last["outcome"] == "NO_NEXT_SESSION"
+    assert last["outcome_date"] is None
+    assert not final["trade_ledger"] and not final["open_positions"]
+
+
+@pytest.mark.parametrize("override", [
+    {"selected_symbols": ["AAPL", "^GSPC"]}, {"selected_symbols": []},
+    {"selected_symbols": ["JPM", "JPM"]}, {"max_atr_pct": -1}, {"holding": True},
+])
+def test_preview_rejects_invalid_inputs(override):
+    with TestClient(app) as client:
+        response = client.post("/api/v1/signals/latest", json={
+            "selected_symbols": ["AAPL"], "max_atr_pct": 3, **override,
+        })
+    assert response.status_code == 422
+
+
 def test_backtest_response_serializes_config_and_both_segments():
     request = {
         "selected_symbols": ["AAPL", "XOM"],
@@ -108,6 +203,13 @@ def test_backtest_response_serializes_config_and_both_segments():
         assert set(segment["metrics"]["by_ticker"]) == {"AAPL", "XOM"}
         assert segment["metrics"]["portfolio"]["total_costs"] == 0
         assert isinstance(segment["open_positions"], list)
+        log = segment["decision_log"]
+        assert {item["ticker"] for item in log} == {"AAPL", "XOM"}
+        assert all(item["directional_score"] is None and item["action"] == "STAY_OUT"
+                   for item in log)
+        assert sum(item["first_open_signal"] for item in log) == (
+            2 if segment_name == "final_test" else 0
+        )
 
 
 def test_unsupported_symbols_and_benchmark_are_rejected():

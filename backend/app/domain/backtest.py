@@ -1,6 +1,6 @@
 """Chronological open-fill simulation using the existing factor, decision, and risk modules."""
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from math import floor, isfinite
 from typing import Any
 
@@ -59,6 +59,7 @@ class BacktestSegment:
     events: pd.DataFrame
     open_positions: pd.DataFrame
     metrics: dict[str, Any]
+    decision_log: pd.DataFrame
 
 
 @dataclass(frozen=True)
@@ -188,6 +189,31 @@ def _simulate(
     trades: list[dict[str, Any]] = []
     events: list[dict[str, Any]] = []
     curve: list[dict[str, Any]] = []
+    # A new log per account keeps the prior close's fresh final-test decision
+    # separate from the development decision on that same date.
+    decisions: dict[tuple[pd.Timestamp, str], dict[str, Any]] = {}
+
+    def record(decision: Decision) -> None:
+        # A queued signal is resolved below when execution or rejection occurs.
+        outcome = {"STAY_OUT": "STAYED_OUT", "HOLD": "HELD"}.get(
+            decision.action, "NO_NEXT_SESSION"
+        )
+        decisions[decision.signal_date, decision.ticker] = {
+            **asdict(decision),
+            "first_open_signal": decision.signal_date < dates[0],
+            "outcome": outcome,
+            "outcome_date": None if outcome == "NO_NEXT_SESSION" else decision.signal_date,
+            "outcome_code": None,
+            "outcome_message": None,
+        }
+
+    def entry_event(decision: Decision, day: pd.Timestamp, event_type: str,
+                    code: str, message: str) -> None:
+        _event(events, day, decision.ticker, event_type, code, message)
+        decisions[decision.signal_date, decision.ticker].update(
+            outcome="ENTERED" if event_type == "ENTRY" else "BLOCKED",
+            outcome_date=day, outcome_code=code, outcome_message=message,
+        )
 
     def close_position(ticker: str, raw_exit: float, day: pd.Timestamp, reason: str) -> None:
         nonlocal cash, total_costs
@@ -219,7 +245,16 @@ def _simulate(
             "net_pnl": net,
             "exit_reason": reason,
         })
-        _event(events, day, ticker, "EXIT", reason, f"Closed {quantity:g} shares at {raw_exit:.6g}.")
+        message = f"Closed {quantity:g} shares at {raw_exit:.6g}."
+        _event(events, day, ticker, "EXIT", reason, message)
+        # A stop can preempt a queued SELL. A standalone stop is an event,
+        # never an extra close-of-session decision.
+        for sell in pending_sells:
+            if sell.ticker == ticker:
+                decisions[sell.signal_date, ticker].update(
+                    outcome="EXITED" if reason == "DECISION_SELL" else "STOP_PREEMPTED",
+                    outcome_date=day, outcome_code=reason, outcome_message=message,
+                )
 
     if first_open_signal and start > 0:
         prior_date = session_dates[start - 1]
@@ -232,11 +267,12 @@ def _simulate(
         )
         for _, row in prior_rows.iterrows():
             decision = decide(row, holding=False)
+            record(decision)
             if decision.action == "BUY" and prior_gate.entries_allowed:
                 pending_buys.append(decision)
             elif decision.action == "BUY":
-                _event(events, prior_date, decision.ticker, "ENTRY_REJECTED",
-                       prior_gate.reason_codes[0], prior_gate.reason_messages[0])
+                entry_event(decision, prior_date, "ENTRY_REJECTED",
+                            prior_gate.reason_codes[0], prior_gate.reason_messages[0])
 
     for day in dates:
         if day.to_period("M") != active_month:
@@ -310,7 +346,7 @@ def _simulate(
                 else:
                     code = "MONTHLY_PROFIT_TARGET_REACHED"
                     message = "The monthly profit target blocks new entries until next month."
-                _event(events, day, decision.ticker, "ENTRY_REJECTED", code, message)
+                entry_event(decision, day, "ENTRY_REJECTED", code, message)
             candidates = []
         if candidates:
             allocation = cash / len(candidates)
@@ -318,14 +354,13 @@ def _simulate(
             slip_rate = config.slippage_pct / 100
             for decision in candidates:
                 if allocation <= 0:
-                    _event(events, day, decision.ticker, "ENTRY_REJECTED",
-                           "ZERO_ALLOWED_QUANTITY",
-                           "No available cash remains for a whole share.")
+                    entry_event(decision, day, "ENTRY_REJECTED", "ZERO_ALLOWED_QUANTITY",
+                                "No available cash remains for a whole share.")
                     continue
                 row = day_rows.get(decision.ticker)
                 if row is None or pd.isna(row.get("atr_14")):
-                    _event(events, day, decision.ticker, "ENTRY_REJECTED",
-                           "ATR_UNAVAILABLE", "The signal session has no ATR14 for sizing.")
+                    entry_event(decision, day, "ENTRY_REJECTED", "ATR_UNAVAILABLE",
+                                "The signal session has no ATR14 for sizing.")
                     continue
                 raw_open = float(row["open"])
                 fill_price = raw_open * (1 + slip_rate)
@@ -342,16 +377,16 @@ def _simulate(
                 )
                 quantity = sizing.allowed_quantity
                 if not quantity:
-                    _event(events, day, decision.ticker, "ENTRY_REJECTED",
-                           sizing.reason_code, sizing.reason_message)
+                    entry_event(decision, day, "ENTRY_REJECTED",
+                                sizing.reason_code, sizing.reason_message)
                     continue
                 fee = fill_price * quantity * fee_rate
                 slippage_cost = (fill_price - raw_open) * quantity
                 entry_costs = fee + slippage_cost
                 debit = fill_price * quantity + fee
                 if debit > cash:
-                    _event(events, day, decision.ticker, "ENTRY_REJECTED",
-                           "CASH_LIMIT", "The fill plus fees exceeds available cash.")
+                    entry_event(decision, day, "ENTRY_REJECTED", "CASH_LIMIT",
+                                "The fill plus fees exceeds available cash.")
                     continue
                 cash -= debit
                 total_costs += entry_costs
@@ -365,8 +400,8 @@ def _simulate(
                     "entry_costs": entry_costs,
                     "dividends": 0.0,
                 }
-                _event(events, day, decision.ticker, "ENTRY",
-                       "ENTRY_EXECUTED", f"Bought {quantity} shares at the next session open.")
+                entry_event(decision, day, "ENTRY", "ENTRY_EXECUTED",
+                            f"Bought {quantity} shares at the next session open.")
 
         # A new position can reach its stop later in its entry session.
         for ticker in list(positions):
@@ -434,17 +469,18 @@ def _simulate(
             if factor_row is None:
                 continue
             decision = decide(factor_row, holding=ticker in positions)
+            record(decision)
             if decision.action == "SELL":
                 pending_sells.append(decision)
             elif decision.action == "BUY":
                 if overall_halted:
-                    _event(events, day, ticker, "ENTRY_REJECTED",
-                           "MAX_OVERALL_DRAWDOWN_REACHED",
-                           "The overall drawdown halt blocks new entries.")
+                    entry_event(decision, day, "ENTRY_REJECTED",
+                                "MAX_OVERALL_DRAWDOWN_REACHED",
+                                "The overall drawdown halt blocks new entries.")
                 elif next_month_latch:
-                    _event(events, day, ticker, "ENTRY_REJECTED",
-                           "MONTHLY_PROFIT_TARGET_REACHED",
-                           "The monthly profit target blocks new entries until next month.")
+                    entry_event(decision, day, "ENTRY_REJECTED",
+                                "MONTHLY_PROFIT_TARGET_REACHED",
+                                "The monthly profit target blocks new entries until next month.")
                 else:
                     pending_buys.append(decision)
             elif decision.action == "STAY_OUT":
@@ -470,6 +506,7 @@ def _simulate(
     return BacktestSegment(
         "development" if start != 0 or stop < len(session_dates) else "full",
         dates[0], dates[-1], curve_frame, trade_frame, event_frame, open_frame, metric_values,
+        decision_log=pd.DataFrame(list(decisions.values()), dtype=object),
     )
 
 
