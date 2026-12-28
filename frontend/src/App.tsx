@@ -72,7 +72,7 @@ function BenchmarkReferenceCard({ reference }: { reference: BenchmarkReference }
       <small>{shortDate(reference.date_range[0])} - {shortDate(reference.date_range[1])}</small>
       <small>
         {reference.available
-          ? "Index change for comparison only. No simulated trades or costs."
+          ? "For comparison only. This price-index return excludes dividends and trading costs. The strategy credits recorded cash dividends on shares held before the session opens."
           : reference.reason_message}
       </small>
     </article>
