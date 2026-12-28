@@ -13,6 +13,7 @@ from .schemas import (
     BacktestRequest,
     BacktestResponse,
     BacktestSegmentResponse,
+    BenchmarkReferenceResponse,
     DataSummaryResponse,
     HealthResponse,
     SymbolsResponse,
@@ -126,6 +127,7 @@ def create_backtest(
         ) from None
     development = _segment_response(result.development)
     final_test = _segment_response(result.final_test)
+    benchmark_reference = result.benchmark_reference
     for segment in (development, final_test):
         segment.metrics["by_ticker"] = {
             ticker: metrics
@@ -139,6 +141,18 @@ def create_backtest(
             result.final_test_date_range[0].to_pydatetime(),
             result.final_test_date_range[1].to_pydatetime(),
         ],
+        benchmark_reference=BenchmarkReferenceResponse(
+            ticker=benchmark_reference.ticker,
+            label=benchmark_reference.label,
+            available=benchmark_reference.available,
+            date_range=[
+                benchmark_reference.date_range[0].to_pydatetime(),
+                benchmark_reference.date_range[1].to_pydatetime(),
+            ],
+            return_pct=benchmark_reference.return_pct,
+            reason_code=benchmark_reference.reason_code,
+            reason_message=benchmark_reference.reason_message,
+        ),
         development=development,
         final_test=final_test,
     )

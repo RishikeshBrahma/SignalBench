@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { EquityChart } from "./components/EquityChart";
 import { signalBenchApi } from "./api/client";
 import type {
+  BenchmarkReference,
   BacktestRequest,
   BacktestResponse,
   BacktestSegment,
@@ -47,9 +48,27 @@ function MetricCard({ label, value, note }: { label: string; value: string; note
   );
 }
 
-function SegmentResults({ segment, prominent = false }: {
+function BenchmarkReferenceCard({ reference }: { reference: BenchmarkReference }) {
+  return (
+    <article className="metric-card benchmark-metric">
+      <span>{reference.label}</span>
+      <strong>{reference.available && reference.return_pct !== null
+        ? percentage(reference.return_pct)
+        : "Unavailable"}</strong>
+      <small>{shortDate(reference.date_range[0])} - {shortDate(reference.date_range[1])}</small>
+      <small>
+        {reference.available
+          ? "Context only; not traded or a cost-adjusted investment simulation."
+          : reference.reason_message}
+      </small>
+    </article>
+  );
+}
+
+function SegmentResults({ segment, prominent = false, benchmarkReference }: {
   segment: BacktestSegment;
   prominent?: boolean;
+  benchmarkReference?: BenchmarkReference;
 }) {
   const { portfolio, by_ticker: byTicker } = segment.metrics;
   const events = segment.events ?? [];
@@ -65,8 +84,15 @@ function SegmentResults({ segment, prominent = false }: {
         </div>
         {prominent && <span className="badge">Final 20% of sessions</span>}
       </div>
-      <div className="metrics-grid">
-        <MetricCard label="Net profit" value={currency.format(portfolio.net_profit)} note="After reported costs" />
+      <div className={"metrics-grid " + (prominent ? "metrics-grid-primary" : "")}>
+        <MetricCard
+          label={prominent ? "Strategy net profit" : "Net profit"}
+          value={currency.format(portfolio.net_profit)}
+          note="After reported costs"
+        />
+        {prominent && benchmarkReference && (
+          <BenchmarkReferenceCard reference={benchmarkReference} />
+        )}
         <MetricCard label="Win rate" value={percentage(portfolio.win_rate_pct)} />
         <MetricCard label="Largest drawdown" value={percentage(portfolio.largest_drawdown_pct)} />
         <MetricCard label="Total costs" value={currency.format(portfolio.total_costs)} />
@@ -507,7 +533,15 @@ function App() {
               <span><strong>Max ATR</strong>{percentage(result.configuration.max_atr_pct)}</span>
               <span><strong>Risk per trade</strong>{percentage(result.configuration.risk_per_trade_pct)}</span>
             </div>
-            <SegmentResults segment={result.final_test} prominent />
+            <p className="cost-assumption-note">
+              Strategy net profit reflects the fee and slippage settings entered for this run.
+              A 0% setting excludes that cost.
+            </p>
+            <SegmentResults
+              segment={result.final_test}
+              prominent
+              benchmarkReference={result.benchmark_reference}
+            />
             <SegmentResults segment={result.development} />
           </section>
         )}

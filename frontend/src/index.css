@@ -132,6 +132,7 @@ h4 { margin: 14px 0 8px; font-size: .86rem; }
 .config-summary { display: flex; flex-wrap: wrap; gap: 7px; }
 .config-summary span { display: grid; gap: 4px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; color: #34433b; background: #fff; font-size: .72rem; }
 .config-summary strong { color: var(--muted); font-size: .64rem; font-weight: 650; }
+.cost-assumption-note { margin: -8px 0 0; color: var(--muted); font-size: .73rem; line-height: 1.45; }
 .muted { color: var(--muted); font-size: .77rem; line-height: 1.45; }
 .result-panel { padding: 22px; }
 .result-panel-primary { border-color: #b8d5bf; box-shadow: 0 12px 36px rgba(22, 107, 74, .09); }
@@ -140,8 +141,11 @@ h4 { margin: 14px 0 8px; font-size: .86rem; }
 .result-panel .section-heading .muted { margin: 7px 0 0; }
 .badge { white-space: nowrap; }
 .metrics-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.metrics-grid-primary { grid-template-columns: 1.05fr 1.55fr repeat(3, 1fr); }
 .metric-card { display: grid; align-content: start; gap: 7px; min-height: 92px; padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: #fbfcfa; }
 .result-panel-primary .metric-card:first-child { border-color: #c4dfca; background: #f3faf4; }
+.benchmark-metric { border-color: #d8e2d7; background: #f7faf6; }
+.benchmark-metric strong { color: var(--green-dark); }
 .metric-card span { color: var(--muted); font-size: .7rem; }
 .metric-card strong { font-size: clamp(1.05rem, 2vw, 1.45rem); letter-spacing: -.04em; }
 .metric-card small { color: var(--muted); font-size: .68rem; }

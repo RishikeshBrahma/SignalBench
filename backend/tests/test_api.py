@@ -96,6 +96,11 @@ def test_backtest_response_serializes_config_and_both_segments():
     assert body["final_test_date_range"] == [
         body["final_test"]["start_date"], body["final_test"]["end_date"]
     ]
+    assert body["benchmark_reference"]["ticker"] == "^GSPC"
+    assert body["benchmark_reference"]["label"] == "S&P 500 price-index reference"
+    assert body["benchmark_reference"]["available"] is True
+    assert body["benchmark_reference"]["date_range"] == body["final_test_date_range"]
+    assert body["benchmark_reference"]["return_pct"] == 0
     for segment_name in ("development", "final_test"):
         segment = body[segment_name]
         assert segment["trade_ledger"] == []

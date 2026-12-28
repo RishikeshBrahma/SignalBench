@@ -251,6 +251,69 @@ def test_final_twenty_percent_dates_are_reported_separately():
     )
 
 
+def test_final_test_benchmark_reference_uses_exact_endpoint_adjusted_closes():
+    bars = fixture_bars(days=10)
+    dates = sorted(bars.date.unique())
+    benchmark_prices = {0: 900.0, 7: 10.0, 8: 200.0, 9: 250.0}
+    for index, price in benchmark_prices.items():
+        bars.loc[
+            (bars.date == dates[index]) & bars.ticker.eq("^GSPC"), "adj_close"
+        ] = price
+
+    result = run_with(bars, prepared_factors(bars))
+
+    reference = result.benchmark_reference
+    assert reference.label == "S&P 500 price-index reference"
+    assert reference.ticker == "^GSPC"
+    assert reference.available
+    assert reference.date_range == (dates[8], dates[9])
+    assert reference.return_pct == pytest.approx(((250 / 200) - 1) * 100)
+
+
+def test_missing_exact_benchmark_endpoint_is_reported_unavailable_without_extending_dates():
+    bars = fixture_bars(days=10)
+    dates = sorted(bars.date.unique())
+    bars = bars.loc[~(bars.ticker.eq("^GSPC") & bars.date.eq(dates[-1]))].copy()
+
+    result = run_with(bars, prepared_factors(bars))
+
+    reference = result.benchmark_reference
+    assert not reference.available
+    assert reference.return_pct is None
+    assert reference.date_range == (dates[8], dates[9])
+    assert reference.reason_code == "BENCHMARK_ENDPOINT_UNAVAILABLE"
+    assert pd.Timestamp(dates[-1]).date().isoformat() in reference.reason_message
+
+
+def test_benchmark_reference_is_separate_from_strategy_trades_and_metrics():
+    bars = fixture_bars(days=10)
+    factors = prepared_factors(bars, buys=(0,), score_zero=(1,))
+    baseline = run_with(bars, factors)
+    changed_benchmark = bars.copy()
+    dates = sorted(changed_benchmark.date.unique())
+    changed_benchmark.loc[
+        (changed_benchmark.ticker.eq("^GSPC")) & changed_benchmark.date.eq(dates[8]),
+        "adj_close",
+    ] = 100
+    changed_benchmark.loc[
+        (changed_benchmark.ticker.eq("^GSPC")) & changed_benchmark.date.eq(dates[9]),
+        "adj_close",
+    ] = 200
+
+    changed = run_with(changed_benchmark, factors)
+
+    assert changed.benchmark_reference.return_pct != baseline.benchmark_reference.return_pct
+    pd.testing.assert_frame_equal(
+        baseline.final_test.trade_ledger, changed.final_test.trade_ledger
+    )
+    pd.testing.assert_frame_equal(
+        baseline.final_test.equity_curve, changed.final_test.equity_curve
+    )
+    assert baseline.final_test.metrics == changed.final_test.metrics
+    assert "^GSPC" not in set(changed.final_test.trade_ledger.ticker)
+    assert "^GSPC" not in changed.final_test.metrics["by_ticker"]
+
+
 def test_final_boundary_recomputes_flat_decision_and_resets_account_state():
     dates = pd.bdate_range("2024-01-02", periods=260)
     rows = []

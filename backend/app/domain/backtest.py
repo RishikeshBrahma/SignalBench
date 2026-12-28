@@ -66,7 +66,67 @@ class BacktestResult:
     development: BacktestSegment
     final_test: BacktestSegment
     final_test_date_range: tuple[pd.Timestamp, pd.Timestamp]
+    benchmark_reference: "BenchmarkReference"
     config: BacktestConfig
+
+
+@dataclass(frozen=True)
+class BenchmarkReference:
+    """Standalone ^GSPC adjusted-close reference for the exact final-test dates."""
+
+    ticker: str
+    label: str
+    available: bool
+    date_range: tuple[pd.Timestamp, pd.Timestamp]
+    return_pct: float | None
+    reason_code: str | None = None
+    reason_message: str | None = None
+
+
+def _benchmark_price_index_reference(
+    bars: pd.DataFrame,
+    date_range: tuple[pd.Timestamp, pd.Timestamp],
+) -> BenchmarkReference:
+    """Calculate a close-to-close reference without extending either date boundary."""
+    start_date, end_date = date_range
+    label = "S&P 500 price-index reference"
+
+    def unavailable(date: pd.Timestamp, detail: str) -> BenchmarkReference:
+        return BenchmarkReference(
+            ticker=BENCHMARK,
+            label=label,
+            available=False,
+            date_range=date_range,
+            return_pct=None,
+            reason_code="BENCHMARK_ENDPOINT_UNAVAILABLE",
+            reason_message=(
+                f"^GSPC adjusted_close is unavailable on {date.date().isoformat()} "
+                f"({detail}); the reference return is unavailable."
+            ),
+        )
+
+    if "adj_close" not in bars.columns:
+        return unavailable(start_date, "the adjusted-close column is missing")
+
+    benchmark = bars.loc[bars["ticker"].eq(BENCHMARK), ["date", "adj_close"]].copy()
+    benchmark["date"] = pd.to_datetime(benchmark["date"], errors="coerce")
+    prices: list[float] = []
+    for date in date_range:
+        exact_date_rows = benchmark.loc[benchmark["date"].eq(date), "adj_close"]
+        if len(exact_date_rows) != 1:
+            return unavailable(date, "there is no unique benchmark row for the exact date")
+        price = pd.to_numeric(exact_date_rows.iloc[0], errors="coerce")
+        if pd.isna(price) or not isfinite(float(price)) or float(price) <= 0:
+            return unavailable(date, "the adjusted-close value is missing or invalid")
+        prices.append(float(price))
+
+    return BenchmarkReference(
+        ticker=BENCHMARK,
+        label=label,
+        available=True,
+        date_range=date_range,
+        return_pct=(prices[1] / prices[0] - 1) * 100,
+    )
 
 
 def _empty_frame(columns: list[str]) -> pd.DataFrame:
@@ -433,9 +493,13 @@ def run_backtest(bars: pd.DataFrame, config: BacktestConfig) -> BacktestResult:
         factors, session_dates, split, len(session_dates), config, first_open_signal=True
     )
     final_test = replace(final_test, name="final_test")
+    benchmark_reference = _benchmark_price_index_reference(
+        ordered, (final_test.start_date, final_test.end_date)
+    )
     return BacktestResult(
         development=development,
         final_test=final_test,
         final_test_date_range=(final_test.start_date, final_test.end_date),
+        benchmark_reference=benchmark_reference,
         config=config,
     )

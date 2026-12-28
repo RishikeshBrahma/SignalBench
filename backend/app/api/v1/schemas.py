@@ -68,10 +68,21 @@ class BacktestSegmentResponse(BaseModel):
     open_positions: list[dict[str, Any]]
 
 
+class BenchmarkReferenceResponse(BaseModel):
+    ticker: str
+    label: str
+    available: bool
+    date_range: list[datetime]
+    return_pct: float | None
+    reason_code: str | None
+    reason_message: str | None
+
+
 class BacktestResponse(BaseModel):
     selected_symbols: list[str]
     configuration: dict[str, Any]
     final_test_date_range: list[datetime]
+    benchmark_reference: BenchmarkReferenceResponse
     development: BacktestSegmentResponse
     final_test: BacktestSegmentResponse
 
@@ -80,6 +91,7 @@ __all__ = [
     "BacktestRequest",
     "BacktestResponse",
     "BacktestSegmentResponse",
+    "BenchmarkReferenceResponse",
     "DataSummaryResponse",
     "HealthResponse",
     "SymbolsResponse",

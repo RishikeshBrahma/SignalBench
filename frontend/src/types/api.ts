@@ -101,10 +101,21 @@ export type BacktestSegment = {
   open_positions: OpenPosition[];
 };
 
+export type BenchmarkReference = {
+  ticker: string;
+  label: string;
+  available: boolean;
+  date_range: [string, string];
+  return_pct: number | null;
+  reason_code: string | null;
+  reason_message: string | null;
+};
+
 export type BacktestResponse = {
   selected_symbols: string[];
   configuration: BacktestConfig;
   final_test_date_range: [string, string];
+  benchmark_reference: BenchmarkReference;
   development: BacktestSegment;
   final_test: BacktestSegment;
 };
