@@ -1,1 +1,5 @@
-"""Version 1 API routes will be added here."""
+"""Version 1 API router."""
+
+from .routes import router
+
+__all__ = ["router"]

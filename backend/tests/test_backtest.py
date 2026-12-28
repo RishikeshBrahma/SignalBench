@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 
 from app.domain.backtest import BacktestConfig, run_backtest
+from app.domain.factors import calculate_factors
 
 
 def fixture_bars(days=10, prices=None, opens=None, lows=None):
@@ -247,4 +248,70 @@ def test_final_twenty_percent_dates_are_reported_separately():
     assert result.development.end_date == dates[7]
     assert result.final_test.metrics["portfolio"]["net_profit"] == pytest.approx(
         result.final_test.equity_curve.equity.iloc[-1] - 10_000
+    )
+
+
+def test_final_boundary_recomputes_flat_decision_and_resets_account_state():
+    dates = pd.bdate_range("2024-01-02", periods=260)
+    rows = []
+    for index, date in enumerate(dates):
+        # Rising stock, benchmark, and volume warm all directional factors.
+        # A final development-session jump reaches the monthly target while held.
+        stock_close = (
+            100 + index * 0.1 + (20 if index >= 207 else 0)
+            - (20 if index == 209 else 0)
+        )
+        benchmark_close = 500 + index
+        for ticker, close, volume, benchmark in (
+            ("AAPL", stock_close, 100 + index, False),
+            ("JPM", 50.0, 100, False),
+            ("XOM", 25.0, 100, False),
+            ("^GSPC", benchmark_close, 100, True),
+        ):
+            rows.append({
+                "date": date, "ticker": ticker, "open": close,
+                "high": close + 1, "low": close - 1, "close": close,
+                "adj_close": close, "volume": volume, "is_benchmark": benchmark,
+                "dividends": 0.0, "stock_splits": 0.0,
+            })
+    bars = pd.DataFrame(rows)
+    settings = config(monthly_profit_target_pct=1, max_overall_drawdown_pct=50,
+                      max_atr_pct=50)
+    factors = calculate_factors(bars, max_atr_pct=settings.max_atr_pct)
+    split = 208
+    prior_session = dates[split - 1]
+    prior_aapl = factors.loc[
+        (factors.date == prior_session) & factors.ticker.eq("AAPL")
+    ].iloc[0]
+    assert all(pd.notna(prior_aapl[name]) for name in [
+        "trend_pass", "momentum_pass", "market_direction_pass", "volume_pass", "risk_pass"
+    ])
+    assert prior_aapl.trend_pass
+    assert prior_aapl.momentum_pass
+    assert prior_aapl.market_direction_pass
+    assert prior_aapl.volume_pass
+    assert prior_aapl.risk_pass
+
+    result = run_backtest(bars, settings)
+    assert "AAPL" in set(result.development.open_positions.ticker)
+    assert "MONTHLY_PROFIT_TARGET_REACHED" in set(result.development.events.reason_code)
+    assert result.final_test.start_date == dates[split]
+    assert result.final_test.end_date == dates[-1]
+    assert result.final_test.equity_curve.date.tolist() == list(dates[split:])
+
+    # Development held AAPL and had tripped its monthly latch. Final test starts
+    # flat and recomputes the prior close with holding=False and fresh gate state.
+    final_entries = result.final_test.events.query(
+        "ticker == 'AAPL' and event_type == 'ENTRY'"
+    )
+    assert len(final_entries) >= 1
+    assert final_entries.iloc[0].date == dates[split]
+    trade = result.final_test.trade_ledger.query("ticker == 'AAPL'").iloc[0]
+    assert trade.signal_date == prior_session
+    assert trade.entry_date == dates[split]
+    assert result.final_test.equity_curve.iloc[0].peak_equity < (
+        result.development.equity_curve.peak_equity.max()
+    )
+    assert result.final_test.metrics["portfolio"]["net_profit"] == pytest.approx(
+        result.final_test.equity_curve.equity.iloc[-1] - settings.starting_equity
     )
